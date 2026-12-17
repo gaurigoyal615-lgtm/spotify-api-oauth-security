@@ -233,7 +233,6 @@ def test_top_routes_handle_missing_items():
         with patch("app.spotify_api_request", return_value=(mock_response, None)):
             response = app.app.test_client().get(route)
 
-        assert response.status_code == 500
         assert response.status_code == 502
 
 def test_top_routes_handle_invalid_json():
@@ -251,3 +250,44 @@ def test_top_routes_handle_invalid_json():
 
 
 
+def test_spotify_api_request_retries_after_401():
+    with app.app.test_request_context("/"):
+        session["access_token"] = "old_token"
+        session["expires_at"] = time.time() + 3600
+        session["refresh_token"] = "old_refresh_token"
+
+        unauthorized_response = Mock()
+        unauthorized_response.status_code = 401
+
+        success_response = Mock()
+        success_response.status_code = 200
+
+        recorded_headers = []
+        responses = [unauthorized_response, success_response]
+
+        def mock_refresh():
+            session["access_token"] = "new_token"
+            return True
+
+        def mock_get(*args, **kwargs):
+            recorded_headers.append(kwargs["headers"].copy())
+            return responses.pop(0)
+
+        with patch(
+            "app.requests.get",
+            side_effect=mock_get
+        ) as mock_get_request, patch(
+            "app.refresh_access_token",
+            side_effect=mock_refresh
+        ) as mock_refresh_mock:
+
+            response, error = app.spotify_api_request("me/top/artists")
+
+        assert error is None
+        assert response.status_code == 200
+
+        assert mock_refresh_mock.call_count == 1
+        assert mock_get_request.call_count == 2
+
+        assert recorded_headers[0]["Authorization"] == "Bearer old_token"
+        assert recorded_headers[1]["Authorization"] == "Bearer new_token"
